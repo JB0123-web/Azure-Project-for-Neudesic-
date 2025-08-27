@@ -1,0 +1,72 @@
+#set azure subscription
+az account set --subscription "de16b234-5c7f-4b1d-9712-85545d6f1e59"
+
+# show the current subscription 
+az account show 
+--------------------------------------------
+# Required: Set your resource group name
+RESOURCE_GROUP="FinancialAnalyze-RG"
+
+# List all storage accounts in the specified resource group
+az storage account list --resource-group "$RESOURCE_GROUP" --output table
+-------------------------------------------------------------------------------
+#import keys to key vault and set a expiration date 
+# Variables
+STORAGE_ACCOUNT_NAME="virtualkey"
+RESOURCE_GROUP="FinancialAnalyze-RG"
+KEYVAULT_NAME="vstoragekey"
+SECRET_NAME="storage-key2"  # name of the secret in Key Vault
+EXPIRATION_DAYS=180         # number of days until expiration
+EXPIRATION_DATE=$(date -u -d "+$EXPIRATION_DAYS days" +"%Y-%m-%dT%H:%M:%SZ")
+
+
+# Get the storage account key (primary key)
+STORAGE_KEY=$(az storage account keys list \
+    --account-name "$STORAGE_ACCOUNT_NAME" \
+    --resource-group "$RESOURCE_GROUP" \
+    --query "[?keyName=='key1'].value" \
+    --output tsv)
+
+# Store the key in Azure Key Vault as a secret
+az keyvault secret set \
+    --vault-name "$KEYVAULT_NAME" \
+    --name "$SECRET_NAME" \
+    --value "$STORAGE_KEY" \
+    --expires "$EXPIRATION_DATE"
+
+------------------------------------------------------------------------------
+#code for the query 
+AzureDiagnostics
+| where ResourceType == "VAULTS"
+| where OperationName contains "Secret"
+| project TimeGenerated, OperationName, ResultType, ResourceGroup, Resource, SubscriptionId
+| sort by TimeGenerated desc
+
+SecretExpiry_CL
+| where ExpiryTime_t <= now() + 30d and ExpiryTime_t >= now()
+| project VaultName_s, SecretName_s, ExpiryTime_t
+| order by ExpiryTime_t asc
+
+------------------------------------------------------------------------------------------------------
+# back to the code for cloudshell
+az keyvault secret list --vault-name "vstoragekey" \
+  --query "[?attributes.expires<'`date -u +%Y-%m-%dT%H:%M:%SZ`'].{Name:name, Expiry:attributes.expires}" \
+  -o table
+-----------------------------------------------------------------------------------------------------------------
+# Set the expiry date string
+expiryDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+# Run the query and save to CSV
+echo "Name,Expiry" > expired_secrets.csv
+az keyvault secret list --vault-name "vstoragekey" \
+  --query "[?attributes.expires<'$expiryDate'].[name, attributes.expires]" \
+  -o tsv >> expired_secrets.csv
+-----------------------------------------------------------------------------------------------------------
+
+az storage blob upload \
+  --account-name virtualkey \
+  --container-name auditresult \
+  --name expired_secrets.csv \
+  --file expired_secrets.csv \
+  --auth-mode key \
+  --account-key J+mbuCFRhTrvARTEPYD5u230pj7aD9l0HTdweQ+waiUhN47LlibY28DAl13p+j2GnNWfSSyp/N9J+ASt430beA==
